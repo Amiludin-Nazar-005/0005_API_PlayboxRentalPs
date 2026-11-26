@@ -1,0 +1,6 @@
+/.env
+/config
+/package-lock.json
+/package.json
+/routes
+/server.js
