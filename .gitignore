@@ -1,6 +1,9 @@
-/.env
-/config
-/package-lock.json
-/package.json
-/routes
-/server.js
+
+# Environment variables
+.env
+
+# Dependencies
+node_modules/
+
+# Log files
+*.log
