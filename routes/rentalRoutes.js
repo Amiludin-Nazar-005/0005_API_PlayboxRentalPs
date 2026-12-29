@@ -2,8 +2,25 @@
 const express = require('express');
 const db = require('../config/database');
 const authMiddleware = require('../middleware/authMiddleware');
+const adminMiddleware = require('../middleware/adminMiddleware');
 
 const router = express.Router();
+
+const VALID_STATUS_PESANAN = [
+    'menunggu_konfirmasi',
+    'menunggu_pembayaran',
+    'diproses',
+    'ditolak',
+    'dibatalkan',
+    'berlangsung',
+    'selesai'
+];
+
+const VALID_STATUS_PENGIRIMAN = [
+    'belum_dikirim',
+    'dalam_pengiriman',
+    'terkirim'
+];
 
 // POST: Membuat pemesanan rental
 router.post('/', authMiddleware, async (req, res) => {
@@ -435,5 +452,216 @@ router.get('/my-rentals', authMiddleware, async (req, res) => {
     }
 });
 
+
+// GET (ADMIN): Semua pemesanan pelanggan
+router.get('/', authMiddleware, adminMiddleware, async (req, res) => {
+    try {
+        const [rows] = await db.execute(
+            `SELECT
+                r.id_rental,
+                r.id_user,
+                us.nama AS nama_pelanggan,
+                us.email AS email_pelanggan,
+                r.tanggal_pemesanan,
+                r.nama_penerima,
+                r.no_telepon_penerima,
+                r.alamat_pengantaran,
+                r.ongkos_kirim,
+                r.total_harga,
+                r.status_pesanan,
+                r.status_pengiriman,
+                r.catatan,
+
+                rd.id_detail,
+                rd.id_unit,
+                u.kode_unit,
+                c.nama_ps,
+                p.nama_paket,
+                p.jenis_layanan,
+                p.durasi_jam,
+                rd.tanggal_mulai_sewa,
+                rd.tanggal_selesai_sewa,
+                rd.harga_paket_saat_pesan,
+                rd.subtotal,
+                rd.status_pengembalian,
+                rd.tanggal_pengembalian_aktual
+
+            FROM rentals r
+            JOIN users us
+                ON r.id_user = us.id_user
+            JOIN rental_details rd
+                ON r.id_rental = rd.id_rental
+            JOIN console_units u
+                ON rd.id_unit = u.id_unit
+            JOIN consoles c
+                ON u.id_console = c.id_console
+            JOIN packages p
+                ON rd.id_package = p.id_package
+
+            ORDER BY r.tanggal_pemesanan DESC, rd.id_detail ASC`
+        );
+
+        const rentalsMap = new Map();
+
+        rows.forEach(row => {
+            if (!rentalsMap.has(row.id_rental)) {
+                rentalsMap.set(row.id_rental, {
+                    id_rental: row.id_rental,
+                    nama_pelanggan: row.nama_pelanggan,
+                    email_pelanggan: row.email_pelanggan,
+                    tanggal_pemesanan: row.tanggal_pemesanan,
+                    nama_penerima: row.nama_penerima,
+                    no_telepon_penerima: row.no_telepon_penerima,
+                    alamat_pengantaran: row.alamat_pengantaran,
+                    ongkos_kirim: row.ongkos_kirim,
+                    total_harga: row.total_harga,
+                    status_pesanan: row.status_pesanan,
+                    status_pengiriman: row.status_pengiriman,
+                    catatan: row.catatan,
+                    detail: []
+                });
+            }
+
+            rentalsMap.get(row.id_rental).detail.push({
+                id_detail: row.id_detail,
+                id_unit: row.id_unit,
+                kode_unit: row.kode_unit,
+                nama_ps: row.nama_ps,
+                nama_paket: row.nama_paket,
+                jenis_layanan: row.jenis_layanan,
+                durasi_jam: row.durasi_jam,
+                tanggal_mulai_sewa: row.tanggal_mulai_sewa,
+                tanggal_selesai_sewa: row.tanggal_selesai_sewa,
+                harga_paket_saat_pesan: row.harga_paket_saat_pesan,
+                subtotal: row.subtotal,
+                status_pengembalian: row.status_pengembalian,
+                tanggal_pengembalian_aktual: row.tanggal_pengembalian_aktual
+            });
+        });
+
+        const data = Array.from(rentalsMap.values());
+
+        return res.status(200).json({
+            status: 'success',
+            message: 'Semua data pemesanan berhasil diambil',
+            jumlah_pesanan: data.length,
+            data
+        });
+
+    } catch (error) {
+        console.error('Error admin rentals:', error);
+
+        return res.status(500).json({
+            status: 'error',
+            message: 'Gagal mengambil semua data pemesanan'
+        });
+    }
+});
+
+// PATCH (ADMIN): Ubah status pesanan dan/atau pengiriman
+router.patch('/:id/status', authMiddleware, adminMiddleware, async (req, res) => {
+    try {
+        const idRental = Number(req.params.id);
+        const { status_pesanan, status_pengiriman } = req.body;
+
+        if (!status_pesanan && !status_pengiriman) {
+            return res.status(400).json({
+                status: 'error',
+                message: 'status_pesanan atau status_pengiriman wajib diisi'
+            });
+        }
+
+        const [existing] = await db.execute(
+            'SELECT id_rental, status_pesanan, status_pengiriman FROM rentals WHERE id_rental = ?',
+            [idRental]
+        );
+
+        if (existing.length === 0) {
+            return res.status(404).json({
+                status: 'error',
+                message: 'Pesanan tidak ditemukan'
+            });
+        }
+
+        const current = existing[0];
+        const nextPesanan = status_pesanan ?? current.status_pesanan;
+        const nextPengiriman = status_pengiriman ?? current.status_pengiriman;
+
+        if (!VALID_STATUS_PESANAN.includes(nextPesanan)) {
+            return res.status(400).json({
+                status: 'error',
+                message: `status_pesanan tidak valid. Pilihan: ${VALID_STATUS_PESANAN.join(', ')}`
+            });
+        }
+
+        if (!VALID_STATUS_PENGIRIMAN.includes(nextPengiriman)) {
+            return res.status(400).json({
+                status: 'error',
+                message: `status_pengiriman tidak valid. Pilihan: ${VALID_STATUS_PENGIRIMAN.join(', ')}`
+            });
+        }
+
+        await db.execute(
+            `UPDATE rentals
+             SET status_pesanan = ?, status_pengiriman = ?
+             WHERE id_rental = ?`,
+            [nextPesanan, nextPengiriman, idRental]
+        );
+
+        return res.status(200).json({
+            status: 'success',
+            message: 'Status pesanan berhasil diperbarui',
+            data: {
+                id_rental: idRental,
+                status_pesanan: nextPesanan,
+                status_pengiriman: nextPengiriman
+            }
+        });
+
+    } catch (error) {
+        console.error('Error update status rental:', error);
+
+        return res.status(500).json({
+            status: 'error',
+            message: 'Gagal memperbarui status pesanan'
+        });
+    }
+});
+
+// PATCH (ADMIN): Konfirmasi pengembalian unit pada detail pesanan
+router.patch('/:id/details/:id_detail/return', authMiddleware, adminMiddleware, async (req, res) => {
+    try {
+        const idRental = Number(req.params.id);
+        const idDetail = Number(req.params.id_detail);
+
+        const [result] = await db.execute(
+            `UPDATE rental_details
+             SET status_pengembalian = 'sudah_diambil',
+                 tanggal_pengembalian_aktual = NOW()
+             WHERE id_rental = ? AND id_detail = ?`,
+            [idRental, idDetail]
+        );
+
+        if (result.affectedRows === 0) {
+            return res.status(404).json({
+                status: 'error',
+                message: 'Detail pesanan tidak ditemukan'
+            });
+        }
+
+        return res.status(200).json({
+            status: 'success',
+            message: 'Pengembalian unit berhasil dikonfirmasi'
+        });
+
+    } catch (error) {
+        console.error('Error konfirmasi pengembalian:', error);
+
+        return res.status(500).json({
+            status: 'error',
+            message: 'Gagal mengkonfirmasi pengembalian unit'
+        });
+    }
+});
 
 module.exports = router;
